@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 
 const DAY = 864e5, INT = [0, 1, 2, 4, 8, 16, 32];
 const ROOMS = ["Front door", "Sofa", "Kitchen table", "Fridge", "Bed", "Desk", "Window", "Bathroom sink"];
@@ -75,6 +75,12 @@ export default function App() {
   const [room, setRoom] = useState(ROOMS[0]);
   const [pit, setPit] = useState("");
   const [sec, setSec] = useState(0);
+  const [editId, setEditId] = useState(null);
+  const [newRoom, setNewRoom] = useState("");
+  const fileRef = useRef(null);
+  const rooms = S.rooms && S.rooms.length ? S.rooms : ROOMS;
+  const curRoom = rooms.includes(room) ? room : rooms[0];
+  const palDue = S.palace.filter((p) => (p.due || 0) <= Date.now());
 
   useEffect(() => { try { localStorage.setItem("mpd1", JSON.stringify(S)); } catch {} }, [S]);
   useEffect(() => {
@@ -87,7 +93,7 @@ export default function App() {
   }, [sec]);
 
   const due = S.cards.filter((c) => c.due <= Date.now());
-  const go = (t) => { setTab(t); setSess(null); setWalk(null); };
+  const go = (t) => { if (editId && t !== "add") { setEditId(null); setForm(emptyForm); } setTab(t); setSess(null); setWalk(null); };
   const setF = (k, v) => setForm((f) => ({ ...f, [k]: v }));
 
   function bumpStreak(s) {
@@ -137,6 +143,10 @@ export default function App() {
   function addCard() {
     if (!form.q.trim() || !form.a.trim()) return alert("Fill in both the question and the answer.");
     if (!form.und) return alert("Tick the box once you understand it. Understanding comes before memorizing.");
+    if (editId) {
+      setS((s) => ({ ...s, cards: s.cards.map((c) => c.id === editId ? { ...c, q: form.q.trim(), a: form.a.trim(), topic: form.topic.trim() || "General", emoji: form.emo.trim() || "💡", link: form.link.trim() } : c) }));
+      setEditId(null); setForm(emptyForm); setTab("today"); setMsg("Card updated."); return;
+    }
     setS((s) => ({
       ...s,
       cards: [...s.cards, { id: Date.now(), q: form.q.trim(), a: form.a.trim(), topic: form.topic.trim() || "General", emoji: form.emo.trim() || "💡", link: form.link.trim(), box: 0, due: Date.now() + 3 * 36e5, made: today() }],
@@ -147,8 +157,38 @@ export default function App() {
 
   function startWalk() {
     if (!S.palace.length) return;
-    const l = ROOMS.flatMap((r) => S.palace.filter((p) => p.room === r));
-    setWalk({ l, i: 0, show: false });
+    const all = S.palace.map((p, idx) => ({ ...p, idx }));
+    const dueL = all.filter((p) => (p.due || 0) <= Date.now());
+    const pool = dueL.length ? dueL : all;
+    setWalk({ l: rooms.flatMap((r) => pool.filter((p) => p.room === r)), i: 0, show: false, ok: 0 });
+  }
+
+  function addRoom() {
+    const r = newRoom.trim();
+    if (!r || rooms.includes(r)) return;
+    setS((s) => ({ ...s, rooms: [...rooms, r] })); setNewRoom(""); setRoom(r);
+  }
+
+  function jingle() {
+    if (!form.a.trim()) return alert("Type the answer first, then I'll suggest a jingle.");
+    setF("link", `Sing "${form.a.trim()}" to the tune of Twinkle Twinkle or Happy Birthday. Write your own lyrics here: `);
+  }
+
+  function exportData() {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(S)], { type: "application/json" }));
+    a.download = `mind-palace-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  function importData(e) {
+    const f = e.target.files[0]; e.target.value = "";
+    if (!f) return;
+    f.text().then((t) => {
+      const d = JSON.parse(t);
+      if (!Array.isArray(d.cards) || !Array.isArray(d.palace)) throw new Error("bad");
+      if (confirm(`Replace everything with this backup (${d.cards.length} cards)?`)) { setS({ streak: 0, last: "", ...d }); alert("Backup restored."); }
+    }).catch(() => alert("That file isn't a valid Mind Palace backup."));
   }
 
   let body;
@@ -180,6 +220,7 @@ export default function App() {
               <>
                 <div className="big">{c.emoji}</div><div className="a">{c.a}</div>
                 <p className="mu c">{c.link}</p>
+                {mine.trim() && <p className="mu c">You wrote: <b>{mine}</b></p>}
                 <div className="row"><button className="alt" onClick={() => speak(c.a)}>🔊 Say it</button></div>
                 <p className="mu c">How did you do?</p>
                 <div className="row">
@@ -200,6 +241,7 @@ export default function App() {
           <div className="card">
             <h2>{due.length ? `${due.length} card${due.length > 1 ? "s" : ""} ready` : "You’re all caught up"}</h2>
             <p className="mu">Reviews mix topics (interleaving) and come back on a widening schedule (spaced repetition).</p>
+            {palDue.length > 0 && <p className="mu">🏰 {palDue.length} palace stop{palDue.length > 1 ? "s" : ""} due. Walk through them in the Palace tab.</p>}
             <div className="row"><button onClick={() => start("review")}>▶ Start review</button><button className="alt" onClick={() => start("sleep")}>🌙 Bedtime look</button></div>
           </div>
           {msg && <div className="card"><b>{msg}</b></div>}
@@ -209,6 +251,7 @@ export default function App() {
             {S.cards.length ? S.cards.map((c) => (
               <div className="item" key={c.id}>
                 <span>{c.emoji} {c.q}<br /><span className="mu">{c.topic} · level {c.box}</span></span>
+                <button className="alt" aria-label="Edit card" style={{ marginLeft: "auto" }} onClick={() => { setForm({ q: c.q, a: c.a, topic: c.topic, emo: c.emoji, link: c.link, und: true }); setEditId(c.id); setTab("add"); }}>✎</button>
                 <button className="alt" aria-label="Delete card" onClick={() => setS((s) => ({ ...s, cards: s.cards.filter((x) => x.id !== c.id) }))}>✕</button>
               </div>
             )) : <p className="mu">No cards yet. Tap Add to make your first.</p>}
@@ -219,7 +262,7 @@ export default function App() {
   } else if (tab === "add") {
     body = (
       <>
-        <div className="top"><h1>New card</h1></div>
+        <div className="top"><h1>{editId ? "Edit card" : "New card"}</h1></div>
         <div className="card">
           <label>Question or prompt</label><input value={form.q} onChange={(e) => setF("q", e.target.value)} placeholder="Capital of Louisiana?" />
           <label>Answer (use commas for lists)</label><input value={form.a} onChange={(e) => setF("a", e.target.value)} placeholder="Baton Rouge" />
@@ -227,15 +270,37 @@ export default function App() {
           <label>Memorable image (an emoji)</label><input value={form.emo} onChange={(e) => setF("emo", e.target.value)} placeholder="🔴" maxLength={4} />
           <label>Crazy link or mnemonic</label>
           <textarea rows="3" value={form.link} onChange={(e) => setF("link", e.target.value)} placeholder="Connect it to something you know. Make it silly, use all five senses." />
-          <div className="row"><button className="alt" onClick={acro}>🔤 Acronym helper</button><button className="alt" onClick={() => setF("link", PROMPTS[Math.floor(Math.random() * PROMPTS.length)])}>🎲 Crazy idea</button></div>
+          <div className="row"><button className="alt" onClick={acro}>🔤 Acronym helper</button><button className="alt" onClick={() => setF("link", PROMPTS[Math.floor(Math.random() * PROMPTS.length)])}>🎲 Crazy idea</button><button className="alt" onClick={jingle}>🎵 Jingle</button></div>
           <p><label><input type="checkbox" style={{ width: "auto", margin: "0 8px 0 0" }} checked={form.und} onChange={(e) => setF("und", e.target.checked)} />I understand this and I’ve said it out loud.</label></p>
-          <button style={{ width: "100%" }} onClick={addCard}>Save card</button>
+          <button style={{ width: "100%" }} onClick={addCard}>{editId ? "Save changes" : "Save card"}</button>
         </div>
       </>
     );
   } else if (tab === "palace") {
-    if (walk) {
+    if (walk && walk.end) {
+      body = (
+        <>
+          <div className="top"><h1>Memory palace</h1></div>
+          <div className="card">
+            <div className="q">Walk complete</div>
+            <div className="a">{walk.ok} of {walk.l.length} recalled</div>
+            <p className="mu c">Missed stops return in 1 hour. Recalled ones come back on the spaced schedule.</p>
+            <button style={{ width: "100%" }} onClick={() => setWalk(null)}>Done</button>
+          </div>
+        </>
+      );
+    } else if (walk) {
       const p = walk.l[walk.i];
+      const next = (ok) => {
+        setS((s) => bumpStreak({ ...s, palace: s.palace.map((x, j) => {
+          if (j !== p.idx) return x;
+          const box = ok ? Math.min((x.box || 0) + 1, 6) : 0;
+          return { ...x, box, due: ok ? Date.now() + INT[box] * DAY : Date.now() + 36e5 };
+        }) }));
+        const okN = walk.ok + (ok ? 1 : 0);
+        if (walk.i + 1 >= walk.l.length) setWalk({ ...walk, ok: okN, end: true });
+        else setWalk({ ...walk, ok: okN, i: walk.i + 1, show: false });
+      };
       body = (
         <>
           <div className="top"><h1>Memory palace</h1></div>
@@ -245,30 +310,40 @@ export default function App() {
             <p className="mu c">Close your eyes and see this spot. What did you leave here?</p>
             {walk.show && <div className="a">{p.item}</div>}
             {walk.show
-              ? <button style={{ width: "100%" }} onClick={() => walk.i + 1 >= walk.l.length ? setWalk(null) : setWalk({ ...walk, i: walk.i + 1, show: false })}>Next stop</button>
+              ? <div className="row"><button className="bad" onClick={() => next(false)}>Missed</button><button className="ok" onClick={() => next(true)}>Got it</button></div>
               : <button style={{ width: "100%" }} onClick={() => setWalk({ ...walk, show: true })}>Reveal</button>}
           </div>
           <button className="alt" style={{ width: "100%" }} onClick={() => setWalk(null)}>Leave palace</button>
         </>
       );
     } else {
+      const used = (r) => S.palace.some((p) => p.room === r);
       body = (
         <>
           <div className="top"><h1>Memory palace</h1></div>
           <div className="card">
             <p className="mu">Picture your home. Drop each item in a room as a wild image, like a cracked egg dripping off the table.</p>
-            <label>Place</label><select value={room} onChange={(e) => setRoom(e.target.value)}>{ROOMS.map((r) => <option key={r}>{r}</option>)}</select>
+            <label>Place</label><select value={curRoom} onChange={(e) => setRoom(e.target.value)}>{rooms.map((r) => <option key={r}>{r}</option>)}</select>
             <label>Item to remember</label><input value={pit} onChange={(e) => setPit(e.target.value)} placeholder="Apples" />
             <div className="row">
-              <button onClick={() => { if (pit.trim()) { setS((s) => ({ ...s, palace: [...s.palace, { room, item: pit.trim() }] })); setPit(""); } }}>Place it</button>
-              <button className="alt" onClick={startWalk}>🚶 Walk through</button>
+              <button onClick={() => { if (pit.trim()) { setS((s) => ({ ...s, palace: [...s.palace, { room: curRoom, item: pit.trim(), box: 0, due: Date.now() + 3 * 36e5 }] })); setPit(""); } }}>Place it</button>
+              <button className="alt" onClick={startWalk}>🚶 Walk through{palDue.length ? ` (${palDue.length} due)` : ""}</button>
             </div>
           </div>
           <div className="card">
             {S.palace.length ? S.palace.map((p, i) => (
-              <div className="item" key={i}><span><b>{p.room}</b>: {p.item}</span>
+              <div className="item" key={i}><span><b>{p.room}</b>: {p.item}<br /><span className="mu">level {p.box || 0}</span></span>
                 <button className="alt" aria-label="Remove" onClick={() => setS((s) => ({ ...s, palace: s.palace.filter((_, j) => j !== i) }))}>✕</button></div>
             )) : <p className="mu">Your palace is empty.</p>}
+          </div>
+          <div className="card">
+            <h3>Your rooms</h3>
+            <p>{rooms.map((r) => (
+              <span className="chip" key={r} style={{ margin: 3 }}>{r}
+                {!used(r) && rooms.length > 1 && <button aria-label={`Remove ${r}`} style={{ minHeight: 0, padding: "0 0 0 6px", background: "none" }} onClick={() => setS((s) => ({ ...s, rooms: rooms.filter((x) => x !== r) }))}>✕</button>}
+              </span>
+            ))}</p>
+            <div className="row"><input value={newRoom} onChange={(e) => setNewRoom(e.target.value)} placeholder="Add a room, e.g. Balcony" /><button className="alt" style={{ flex: "none" }} onClick={addRoom}>Add</button></div>
           </div>
         </>
       );
@@ -279,6 +354,10 @@ export default function App() {
         <div className="top"><h1>Techniques</h1></div>
         <div className="card"><p className="mu">You don’t need all of them. Try a few and keep what works.</p>
           {TIPS.map((t) => <details key={t[0]}><summary>{t[0]}</summary><p className="mu">{t[1]}</p></details>)}
+          <h3 style={{ marginTop: 18 }}>Backup</h3>
+          <p className="mu">Your data lives only in this browser. Save a copy now and then.</p>
+          <div className="row"><button className="alt" onClick={exportData}>⬇ Export</button><button className="alt" onClick={() => fileRef.current.click()}>⬆ Import</button></div>
+          <input ref={fileRef} type="file" accept="application/json" hidden onChange={importData} />
         </div>
       </>
     );
